@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>IBTE Live QR Attendance Scanner</title>
+  <title>Scan QR Code — IBTE Smart Attendance</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
 </head>
@@ -14,7 +14,7 @@
         <div class="text-[11px] font-bold uppercase tracking-wider text-teal-700">IBTE Smart Attendance</div>
         <h1 class="text-xl font-extrabold text-slate-900">Student Live QR Check-In</h1>
       </div>
-      <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">All Platforms</span>
+      <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">Live Camera</span>
     </div>
 
     <div>
@@ -28,14 +28,14 @@
 
     <div id="statusBox" class="hidden p-3.5 rounded-2xl text-xs font-semibold leading-relaxed"></div>
 
-    <div class="pt-3 border-t border-slate-100 text-center">
-      <a href="https://script.google.com/macros/s/AKfycbwJQ4NKt9DdPt0K-krrcUbd8xJW9xIBAvCV_Ca97dZtA0kVG6WGp7rrsbmGSC8l3GW2/exec?portal=student" class="text-xs text-[#1d4ed8] hover:underline font-semibold">
-        Open Full Student Portal (Timetable, Slips &amp; Profile) &rarr;
+    <div id="returnPortalWrap" class="pt-3 border-t border-slate-100 text-center">
+      <a id="returnPortalLink" href="https://script.google.com/macros/s/AKfycbwJQ4NKt9DdPt0K-krrcUbd8xJW9xIBAvCV_Ca97dZtA0kVG6WGp7rrsbmGSC8l3GW2/exec?portal=student" class="text-xs text-[#1d4ed8] hover:underline font-semibold">
+        Return to Student Portal &rarr;
       </a>
     </div>
   </div>
 
-  <!-- Sleek Fiori-Style "Scan QR Code" Pop-Up Modal (Auto-Closes on Capture & Decode) -->
+  <!-- Fiori-Style "Scan QR Code" Pop-Up Modal (Auto-Closes After Capture & Decode) -->
   <div id="scanPopup" class="hidden fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3">
     <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden flex flex-col">
       <div class="px-4 py-3.5 bg-white border-b border-slate-200 text-center">
@@ -52,8 +52,11 @@
             <span class="absolute bottom-0 right-0 w-10 h-10 border-b-[4px] border-r-[4px] border-[#facc15] rounded-br-xl"></span>
           </div>
         </div>
-        <div id="camOverlay" class="absolute inset-0 bg-black/75 flex items-center justify-center p-5 text-center text-xs text-slate-100 font-medium">
-          Requesting camera permission... Tap "Allow" when prompted.
+        <div id="camOverlay" class="absolute inset-0 bg-black/75 flex flex-col items-center justify-center p-5 text-center text-xs text-slate-100 font-medium gap-3">
+          <div id="camOverlayMsg">Requesting camera permission... Tap "Allow" when prompted.</div>
+          <button id="retryCamBtn" type="button" class="hidden px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold">
+            Tap to Allow &amp; Start Camera
+          </button>
         </div>
       </div>
       <div class="px-4 py-3 bg-white border-t border-slate-200 flex justify-end">
@@ -64,16 +67,25 @@
 
   <script>
     const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbwJQ4NKt9DdPt0K-krrcUbd8xJW9xIBAvCV_Ca97dZtA0kVG6WGp7rrsbmGSC8l3GW2/exec';
+    const params = new URLSearchParams(window.location.search);
     const emailInput = document.getElementById('stuEmailInput');
     const scanPopup = document.getElementById('scanPopup');
     const video = document.getElementById('video');
     const canvas = document.getElementById('scanCanvas');
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const camOverlay = document.getElementById('camOverlay');
+    const camOverlayMsg = document.getElementById('camOverlayMsg');
+    const retryCamBtn = document.getElementById('retryCamBtn');
     const statusBox = document.getElementById('statusBox');
     let stream = null, scanTimer = null;
 
-    try { const saved = localStorage.getItem('ibte_live_scanner_email'); if (saved) emailInput.value = saved; } catch (_) {}
+    const urlEmail = (params.get('email') || '').trim().toLowerCase();
+    if (urlEmail) {
+      emailInput.value = urlEmail;
+      try { localStorage.setItem('ibte_live_scanner_email', urlEmail); } catch (_) {}
+    } else {
+      try { const saved = localStorage.getItem('ibte_live_scanner_email'); if (saved) emailInput.value = saved; } catch (_) {}
+    }
 
     function showStatus(msg, type) {
       statusBox.classList.remove('hidden');
@@ -99,8 +111,19 @@
       const s = document.createElement('script');
       window[cb] = (res) => {
         delete window[cb]; s.remove();
-        if (res && res.ok) showStatus(res.message || 'Attendance verified!', 'ok');
-        else showStatus((res && res.error) || 'QR verification failed.', 'err');
+        if (res && res.ok) {
+          showStatus((res.message || 'Attendance verified!') + ' Closing scanner...', 'ok');
+          try {
+            if (window.opener && !window.opener.closed) {
+              window.opener.postMessage({ type: 'IBTE_QR_VERIFIED', ok: true, token: token, message: res.message }, '*');
+            }
+          } catch (_) {}
+          setTimeout(() => {
+            try { window.close(); } catch (_) {}
+          }, 1400);
+        } else {
+          showStatus((res && res.error) || 'QR verification failed.', 'err');
+        }
       };
       s.onerror = () => { delete window[cb]; s.remove(); showStatus('Network error contacting IBTE server.', 'err'); };
       s.src = GAS_WEBAPP_URL + '?action=verify_qr_external&email=' + encodeURIComponent(email) + '&token=' + encodeURIComponent(token) + '&callback=' + cb;
@@ -118,7 +141,8 @@
 
       scanPopup.classList.remove('hidden');
       camOverlay.classList.remove('hidden');
-      camOverlay.textContent = 'Requesting camera permission... Tap "Allow" when prompted.';
+      retryCamBtn.classList.add('hidden');
+      camOverlayMsg.textContent = 'Requesting camera permission... Tap "Allow" when prompted.';
 
       try {
         try {
@@ -156,13 +180,24 @@
           }
         }, 280);
       } catch (err) {
-        camOverlay.textContent = 'Camera permission denied or unavailable (' + (err.name || 'Error') + '). Please allow camera access in browser settings.';
+        camOverlayMsg.textContent = 'Tap below to allow camera permission and start live scanning.';
+        retryCamBtn.classList.remove('hidden');
       }
     }
 
     document.getElementById('openScanBtn').addEventListener('click', openScanner);
-    document.getElementById('closeScanBtn').addEventListener('click', closePopup);
+    document.getElementById('retryCamBtn').addEventListener('click', openScanner);
+    document.getElementById('closeScanBtn').addEventListener('click', () => {
+      closePopup();
+      if (params.get('autostart') === '1') {
+        try { window.close(); } catch (_) {}
+      }
+    });
     scanPopup.addEventListener('click', e => { if (e.target === scanPopup) closePopup(); });
+
+    if (params.get('autostart') === '1' && emailInput.value) {
+      openScanner();
+    }
   </script>
 </body>
 </html>
