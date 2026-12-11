@@ -28,8 +28,8 @@
 
     <div id="statusBox" class="hidden p-3.5 rounded-2xl text-xs font-semibold leading-relaxed"></div>
 
-    <div id="returnPortalWrap" class="pt-3 border-t border-slate-100 text-center">
-      <a id="returnPortalLink" href="https://script.google.com/macros/s/AKfycbwJQ4NKt9DdPt0K-krrcUbd8xJW9xIBAvCV_Ca97dZtA0kVG6WGp7rrsbmGSC8l3GW2/exec?portal=student" class="text-xs text-[#1d4ed8] hover:underline font-semibold">
+    <div class="pt-3 border-t border-slate-100 text-center">
+      <a href="https://script.google.com/macros/s/AKfycbwJQ4NKt9DdPt0K-krrcUbd8xJW9xIBAvCV_Ca97dZtA0kVG6WGp7rrsbmGSC8l3GW2/exec?portal=student" class="text-xs text-[#1d4ed8] hover:underline font-semibold">
         Return to Student Portal &rarr;
       </a>
     </div>
@@ -105,12 +105,26 @@
       scanPopup.classList.add('hidden');
     }
 
-    function verifyToken(email, token) {
+    async function verifyToken(email, token) {
       showStatus('QR decoded (' + token + ') — recording attendance...', 'info');
-      const cb = 'ibteQrCb_' + Date.now();
-      const s = document.createElement('script');
-      window[cb] = (res) => {
-        delete window[cb]; s.remove();
+
+      // Dual Mode 1: If opened from the Student Portal tab, immediately send decoded token to Student Portal
+      let sentToOpener = false;
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage({ type: 'IBTE_QR_SCANNED', email: email, token: token }, '*');
+          sentToOpener = true;
+        }
+      } catch (_) {}
+
+      // Dual Mode 2: Call Apps Script JSON endpoint via CORS fetch() (avoids Chrome ORB/CORB <script> blocks)
+      const url = GAS_WEBAPP_URL + '?action=verify_qr_external&email=' + encodeURIComponent(email) + '&token=' + encodeURIComponent(token);
+      try {
+        const resp = await fetch(url, { method: 'GET', redirect: 'follow', cache: 'no-store' });
+        const text = await resp.text();
+        let res = null;
+        try { res = JSON.parse(text); } catch (_) {}
+
         if (res && res.ok) {
           showStatus((res.message || 'Attendance verified!') + ' Closing scanner...', 'ok');
           try {
@@ -118,16 +132,28 @@
               window.opener.postMessage({ type: 'IBTE_QR_VERIFIED', ok: true, token: token, message: res.message }, '*');
             }
           } catch (_) {}
-          setTimeout(() => {
-            try { window.close(); } catch (_) {}
-          }, 1400);
-        } else {
-          showStatus((res && res.error) || 'QR verification failed.', 'err');
+          setTimeout(() => { try { window.close(); } catch (_) {} }, 1400);
+          return;
         }
-      };
-      s.onerror = () => { delete window[cb]; s.remove(); showStatus('Network error contacting IBTE server.', 'err'); };
-      s.src = GAS_WEBAPP_URL + '?action=verify_qr_external&email=' + encodeURIComponent(email) + '&token=' + encodeURIComponent(token) + '&callback=' + cb;
-      document.body.appendChild(s);
+        if (res && !res.ok) {
+          showStatus(res.error || 'QR verification failed.', 'err');
+          return;
+        }
+        // Non-JSON response means Code.gs in Apps Script has not been redeployed to the new version yet
+        if (sentToOpener) {
+          showStatus('QR (' + token + ') sent to your Student Portal tab! Returning...', 'ok');
+          setTimeout(() => { try { window.close(); } catch (_) {} }, 1200);
+        } else {
+          showStatus('Server returned HTML instead of JSON. Ask your Admin to redeploy the updated Code.gs as a New Version in Apps Script (Who has access: Anyone).', 'err');
+        }
+      } catch (err) {
+        if (sentToOpener) {
+          showStatus('QR (' + token + ') sent to your Student Portal tab! Closing...', 'ok');
+          setTimeout(() => { try { window.close(); } catch (_) {} }, 1200);
+        } else {
+          showStatus('Could not reach Apps Script server (' + (err && err.message ? err.message : 'Network error') + '). Ensure Code.gs is deployed as a New Version with "Who has access: Anyone".', 'err');
+        }
+      }
     }
 
     async function openScanner() {
