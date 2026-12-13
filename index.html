@@ -22,6 +22,19 @@
       <input id="stuEmailInput" type="email" placeholder="01-199888@student.ibte.edu.bn" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-teal-500" />
     </div>
 
+        <!-- Classroom Policy & Live Campus GPS Geofence Card -->
+    <div id="geoStatusCard" class="rounded-2xl border border-teal-200 bg-teal-50/70 p-3.5 space-y-2 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <div class="font-bold text-teal-950">Campus Location Check (GPS)</div>
+        <button id="refreshGeoBtn" type="button" class="px-2.5 py-1 rounded-lg bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 text-[11px] font-bold transition">Refresh GPS</button>
+      </div>
+      <div id="geoStatusText" class="text-[11px] text-teal-900">Allow Location permission on your <strong>phone or tablet</strong> to verify you are within <strong id="geoRadiusLabel">150m</strong> of school.</div>
+      <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-600 pt-1 border-t border-teal-200/70">
+        <span>Policy: Scan on <strong>Phone or Tablet</strong> (GPS enabled)</span>
+        <a href="https://maps.app.goo.gl/6tR6U1rVRBxvLTY18" target="_blank" rel="noopener" class="text-blue-700 hover:underline font-semibold">School Pin &#8599;</a>
+      </div>
+    </div>
+
     <button id="openScanBtn" type="button" class="w-full py-3.5 rounded-2xl bg-[#0f2d5e] hover:bg-blue-900 text-white text-base font-bold shadow-md transition flex items-center justify-center gap-2">
       <span>Scan QR Code</span>
     </button>
@@ -105,20 +118,126 @@
       scanPopup.classList.add('hidden');
     }
 
+    const SCHOOL_LAT = 4.9445816;
+    const SCHOOL_LNG = 114.9401353;
+    let geofenceRadiusM = Math.max(20, Math.min(1000, Number(params.get('radius') || 150) || 150));
+    let geofenceEnabled = params.get('geo') !== '0';
+    let lastGeoFix = null;
+
+    const geoStatusCard = document.getElementById('geoStatusCard');
+    const geoStatusText = document.getElementById('geoStatusText');
+    const geoRadiusLabel = document.getElementById('geoRadiusLabel');
+    if (geoRadiusLabel) geoRadiusLabel.textContent = geofenceRadiusM + 'm';
+
+    function haversineMeters(lat1, lng1, lat2, lng2) {
+      const R = 6371000;
+      const toRad = d => (d * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function updateGeoCardUI(fix, errMsg) {
+      if (!geoStatusCard || !geoStatusText) return;
+      if (geoRadiusLabel) geoRadiusLabel.textContent = geofenceRadiusM + 'm';
+      if (errMsg) {
+        geoStatusCard.className = 'rounded-2xl border border-amber-300 bg-amber-50 p-3.5 space-y-2 text-xs';
+        geoStatusText.innerHTML = '<strong class="text-amber-900">Location Permission Needed:</strong> ' + errMsg + ' (Required within <strong>' + geofenceRadiusM + 'm</strong> of school).';
+        return;
+      }
+      if (!fix) return;
+      const within = fix.distanceMeters <= geofenceRadiusM;
+      geoStatusCard.className = within
+        ? 'rounded-2xl border border-emerald-300 bg-emerald-50 p-3.5 space-y-2 text-xs'
+        : 'rounded-2xl border border-rose-300 bg-rose-50 p-3.5 space-y-2 text-xs';
+      geoStatusText.innerHTML = within
+        ? '<strong class="text-emerald-900">Within School Radius:</strong> ' + fix.distanceMeters + 'm / ' + geofenceRadiusM + 'm allowed (GPS &plusmn;' + Math.round(fix.accuracy || 0) + 'm).'
+        : '<strong class="text-rose-900">Outside School Radius:</strong> ' + fix.distanceMeters + 'm from school (limit: ' + geofenceRadiusM + 'm, GPS &plusmn;' + Math.round(fix.accuracy || 0) + 'm). Tap Refresh GPS on campus.';
+    }
+
+    function requestCurrentLocation(forceFresh) {
+      return new Promise((resolve, reject) => {
+        if (!navigator.geolocation) {
+          const msg = 'Your device browser does not support GPS Location. Please use a phone or tablet.';
+          updateGeoCardUI(null, msg);
+          reject(new Error(msg));
+          return;
+        }
+        if (!forceFresh && lastGeoFix && (Date.now() - lastGeoFix.ts) < 20000) {
+          updateGeoCardUI(lastGeoFix);
+          resolve(lastGeoFix);
+          return;
+        }
+        if (geoStatusText) geoStatusText.textContent = 'Requesting phone/tablet GPS location permission...';
+        navigator.geolocation.getCurrentPosition(
+          pos => {
+            const lat = pos.coords.latitude;
+            const lng = pos.coords.longitude;
+            const accuracy = pos.coords.accuracy || 0;
+            const distanceMeters = Math.round(haversineMeters(lat, lng, SCHOOL_LAT, SCHOOL_LNG));
+            lastGeoFix = { lat, lng, accuracy, distanceMeters, ts: Date.now() };
+            updateGeoCardUI(lastGeoFix);
+            resolve(lastGeoFix);
+          },
+          err => {
+            const msg = err && err.code === 1
+              ? 'Location permission was denied. Please allow Location access in your phone/tablet browser settings.'
+              : 'Unable to get GPS signal. Step closer to a window or tap Refresh GPS.';
+            updateGeoCardUI(null, msg);
+            reject(new Error(msg));
+          },
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: forceFresh ? 0 : 15000 }
+        );
+      });
+    }
+
+    // Fetch latest System Admin geofence radius from Apps Script silently on load
+    (async () => {
+      try {
+        const r = await fetch(GAS_WEBAPP_URL + '?action=get_geofence_config', { method: 'GET', redirect: 'follow', cache: 'no-store' });
+        const d = await r.json();
+        if (d && d.ok && d.config) {
+          if (typeof d.config.radiusMeters === 'number') geofenceRadiusM = d.config.radiusMeters;
+          geofenceEnabled = d.config.enabled !== false;
+          if (geoRadiusLabel) geoRadiusLabel.textContent = geofenceRadiusM + 'm';
+          if (lastGeoFix) updateGeoCardUI(lastGeoFix);
+        }
+      } catch (_) {}
+    })();
+
+    document.getElementById('refreshGeoBtn')?.addEventListener('click', () => {
+      requestCurrentLocation(true).catch(() => {});
+    });
+
     async function verifyToken(email, token) {
+      let geoFix = null;
+      if (geofenceEnabled) {
+        showStatus('QR decoded (' + token + ') — verifying campus location (' + geofenceRadiusM + 'm radius)...', 'info');
+        try {
+          geoFix = await requestCurrentLocation(false);
+        } catch (geoErr) {
+          showStatus('Attendance rejected: ' + (geoErr && geoErr.message ? geoErr.message : 'Location permission is required.'), 'err');
+          return;
+        }
+        if (geoFix.distanceMeters > geofenceRadiusM) {
+          showStatus('Attendance rejected: You are ' + geoFix.distanceMeters + 'm from school (allowed radius: ' + geofenceRadiusM + 'm). Please scan on campus using a phone or tablet.', 'err');
+          return;
+        }
+      }
       showStatus('QR decoded (' + token + ') — recording attendance...', 'info');
 
       // Dual Mode 1: If opened from the Student Portal tab, immediately send decoded token to Student Portal
       let sentToOpener = false;
       try {
         if (window.opener && !window.opener.closed) {
-          window.opener.postMessage({ type: 'IBTE_QR_SCANNED', email: email, token: token }, '*');
+          window.opener.postMessage({ type: 'IBTE_QR_SCANNED', email: email, token: token, lat: geoFix ? geoFix.lat : null, lng: geoFix ? geoFix.lng : null, accuracy: geoFix ? geoFix.accuracy : null, distanceMeters: geoFix ? geoFix.distanceMeters : null }, '*');
           sentToOpener = true;
         }
       } catch (_) {}
 
       // Dual Mode 2: Call Apps Script JSON endpoint via CORS fetch() (avoids Chrome ORB/CORB <script> blocks)
-      const url = GAS_WEBAPP_URL + '?action=verify_qr_external&email=' + encodeURIComponent(email) + '&token=' + encodeURIComponent(token);
+      const url = GAS_WEBAPP_URL + '?action=verify_qr_external&email=' + encodeURIComponent(email) + '&token=' + encodeURIComponent(token) + (geoFix ? ('&lat=' + encodeURIComponent(geoFix.lat) + '&lng=' + encodeURIComponent(geoFix.lng) + '&acc=' + encodeURIComponent(Math.round(geoFix.accuracy || 0))) : '');
       try {
         const resp = await fetch(url, { method: 'GET', redirect: 'follow', cache: 'no-store' });
         const text = await resp.text();
@@ -157,6 +276,7 @@
     }
 
     async function openScanner() {
+      if (geofenceEnabled) { requestCurrentLocation(false).catch(() => {}); }
       const email = emailInput.value.trim().toLowerCase();
       if (!(email.endsWith('@student.ibte.edu.bn') || email.endsWith('@student.ibte.bn'))) {
         showStatus('Please enter your @student.ibte.edu.bn email first.', 'err');
