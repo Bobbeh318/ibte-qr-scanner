@@ -123,6 +123,21 @@
     let geofenceRadiusM = Math.max(20, Math.min(1000, Number(params.get('radius') || 150) || 150));
     let geofenceEnabled = params.get('geo') !== '0';
     let lastGeoFix = null;
+    function getScannerDeviceId() {
+      const fromUrl = (params.get('deviceId') || '').trim();
+      if (fromUrl) {
+        try { localStorage.setItem('ibte_device_id_v1', fromUrl); } catch (_) {}
+        return fromUrl;
+      }
+      try {
+        let id = localStorage.getItem('ibte_device_id_v1');
+        if (!id) {
+          id = 'DEV-' + Math.random().toString(36).slice(2, 10).toUpperCase() + '-' + Date.now().toString(36).toUpperCase();
+          localStorage.setItem('ibte_device_id_v1', id);
+        }
+        return id;
+      } catch (_) { return ''; }
+    }
 
     const geoStatusCard = document.getElementById('geoStatusCard');
     const geoStatusText = document.getElementById('geoStatusText');
@@ -237,7 +252,8 @@
       } catch (_) {}
 
       // Dual Mode 2: Call Apps Script JSON endpoint via CORS fetch() (avoids Chrome ORB/CORB <script> blocks)
-      const url = GAS_WEBAPP_URL + '?action=verify_qr_external&email=' + encodeURIComponent(email) + '&token=' + encodeURIComponent(token) + (geoFix ? ('&lat=' + encodeURIComponent(geoFix.lat) + '&lng=' + encodeURIComponent(geoFix.lng) + '&acc=' + encodeURIComponent(Math.round(geoFix.accuracy || 0))) : '');
+      const scDevId = getScannerDeviceId();
+      const url = GAS_WEBAPP_URL + '?action=verify_qr_external&email=' + encodeURIComponent(email) + '&token=' + encodeURIComponent(token) + (scDevId ? '&deviceId=' + encodeURIComponent(scDevId) : '') + (geoFix ? ('&lat=' + encodeURIComponent(geoFix.lat) + '&lng=' + encodeURIComponent(geoFix.lng) + '&acc=' + encodeURIComponent(Math.round(geoFix.accuracy || 0))) : '');
       try {
         const resp = await fetch(url, { method: 'GET', redirect: 'follow', cache: 'no-store' });
         const text = await resp.text();
